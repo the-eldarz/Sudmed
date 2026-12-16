@@ -1,0 +1,89 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Распаковка всех .zip из корня репозитория прямо в проект.
+      # Если внутри архива одна папка-обёртка (Sudmedekspert/...), она убирается.
+      # Папка .github из архива игнорируется (workflow не перезаписывается).
+      - name: Unpack ZIP files
+        run: |
+          shopt -s nullglob
+          zips=(./*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "ZIP-файлов в корне нет, пропускаю."
+            exit 0
+          fi
+          for z in "${zips[@]}"; do
+            echo "=============================="
+            echo "Архив: $z"
+            echo "=============================="
+            echo "--- Содержимое архива ---"
+            unzip -l "$z"
+
+            tmp="$(mktemp -d)"
+            unzip -q -o "$z" -x '.github/*' '*/.github/*' '__MACOSX/*' -d "$tmp"
+
+            # Одна папка-обёртка? Заходим внутрь.
+            src="$tmp"
+            entries=("$tmp"/* "$tmp"/.[!.]*)
+            existing=()
+            for e in "${entries[@]}"; do [ -e "$e" ] && existing+=("$e"); done
+            if [ ${#existing[@]} -eq 1 ] && [ -d "${existing[0]}" ]; then
+              src="${existing[0]}"
+              echo "Убираю папку-обёртку: $(basename "$src")"
+            fi
+
+            cp -a "$src"/. .
+            rm -rf "$tmp"
+          done
+
+          echo "=============================="
+          echo "Структура проекта после распаковки:"
+          echo "=============================="
+          find . -path ./.git -prune -o -path ./.github -prune -o -type f -print | sort
+
+      - name: Check project files
+        run: |
+          ls -la
+          test -f settings.gradle -o -f settings.gradle.kts || { echo "settings.gradle не найден — проверь содержимое архива"; exit 1; }
+          test -d app/src/main || { echo "app/src/main не найден"; exit 1; }
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      # Версия = 1.0.<номер запуска>. Растёт сама после каждой сборки: 1.0.1, 1.0.2, 1.0.3 ...
+      - name: Build debug APK
+        run: gradle assembleDebug -PbuildNumber=${{ github.run_number }} --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Sudmedekspert-v1.0.${{ github.run_number }}.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sudmedekspert-v1.0.${{ github.run_number }}
+          path: Sudmedekspert-v1.0.${{ github.run_number }}.apk
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Судмедэксперт v1.0.${{ github.run_number }}
+          files: Sudmedekspert-v1.0.${{ github.run_number }}.apk
